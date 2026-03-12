@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Genti-Komoot : Performance & Perte de Poids</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <style>
+        :root { --primary: #27ae60; --dark: #2c3e50; --accent: #f39c12; --blue: #3498db; --purple: #9b59b6; --green-light: #2ecc71; }
+        body { display: flex; flex-direction: row; margin: 0; height: 100vh; font-family: 'Segoe UI', sans-serif; overflow: hidden; background: #ecf0f1; }
+        
+        /* Sidebar */
+        #sidebar { width: 360px; background: var(--dark); color: white; display: flex; flex-direction: column; z-index: 1000; box-shadow: 2px 0 10px rgba(0,0,0,0.5); overflow-y: auto; }
+        .padding { padding: 15px; }
+        h2 { color: var(--primary); margin: 0 0 10px 0; text-align: center; font-size: 1.3em; }
+        
+        /* Cards */
+        .card { background: #34495e; padding: 12px; border-radius: 8px; margin-bottom: 10px; border-left: 4px solid var(--accent); }
+        .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 0.85em; }
+        
+        /* Formulaire */
+        .input-group { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 0.9em; }
+        input[type="number"] { background: #2c3e50; border: 1px solid #7f8c8d; color: white; padding: 4px; border-radius: 4px; width: 50px; text-align: center; }
+        
+        /* Boutons */
+        .btn { cursor: pointer; border: none; border-radius: 5px; padding: 10px; font-weight: bold; width: 100%; margin-bottom: 6px; color: white; transition: 0.2s; font-size: 0.85em; }
+        .btn-primary { background: var(--primary); }
+        .btn-blue { background: var(--blue); }
+        .btn-purple { background: var(--purple); }
+        .btn-danger { background: #e74c3c; }
+
+        /* Contenu Principal */
+        #main-content { flex-grow: 1; position: relative; display: flex; flex-direction: column; }
+        #map { flex-grow: 1; width: 100%; }
+        #elevation-container { height: 140px; background: white; border-top: 2px solid var(--dark); display: none; padding: 5px; }
+        
+        /* Animation Gain */
+        #gain-box { background: rgba(46, 204, 113, 0.2); border: 1px solid var(--green-light); padding: 8px; border-radius: 5px; margin-top: 10px; font-size: 0.85em; text-align: center; }
+    </style>
+</head>
+<body>
+
+<div id="sidebar">
+    <div class="padding">
+        <h2>Genti-Komoot Coach 🏃‍♂️</h2>
+        
+        <div class="card" style="border-left-color: var(--blue)">
+            <div class="input-group">
+                <label>Poids actuel (kg) :</label>
+                <input type="number" id="user-weight" value="90" oninput="calculateStats()">
+            </div>
+            <div class="input-group">
+                <label>Vitesse cible (km/h) :</label>
+                <input type="number" id="user-speed" value="10" step="0.1" oninput="calculateStats()">
+            </div>
+            <div class="stats-grid" style="margin-top:10px; border-top: 1px solid #5d6d7e; padding-top:8px;">
+                <div>📏 <b id="dist-val">0.0</b> km</div>
+                <div>⏱️ <b id="time-val">0h00</b></div>
+                <div>🔥 <b id="cal-val">0</b> kcal</div>
+                <div>⛰️ <b id="ele-val">0</b> m D+</div>
+            </div>
+        </div>
+
+        <div class="card" style="border-left-color: var(--green-light)">
+            <strong style="color: var(--green-light)">⚡ Simulateur Objectif 86kg</strong>
+            <div id="gain-box">
+                Tracez un parcours pour voir le gain de temps !
+            </div>
+        </div>
+
+        <button class="btn btn-blue" onclick="locateUser()">📍 Me localiser</button>
+        <button class="btn btn-primary" onclick="exportGPX()">💾 Sauvegarder GPX</button>
+        <button class="btn btn-purple" onclick="document.getElementById('gpx-input').click()">📂 Importer Parcours</button>
+        <input type="file" id="gpx-input" accept=".gpx" style="display:none">
+        <button class="btn btn-danger" onclick="clearMap()">🗑️ Effacer</button>
+    </div>
+</div>
+
+<div id="main-content">
+    <div id="map"></div>
+    <div id="elevation-container"><canvas id="elevationChart"></canvas></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+    // --- SETUP CARTE ---
+    const map = L.map('map').setView([45.6066, 4.0655], 13);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+    let waypoints = [], markers = [], routeLine = L.polyline([], {color: '#27ae60', weight: 5}).addTo(map);
+    let elevationChart = null, currentDistance = 0;
+
+    map.on('click', (e) => addWaypoint(e.latlng));
+
+    function addWaypoint(latlng) {
+        waypoints.push(latlng);
+        markers.push(L.marker(latlng).addTo(map));
+        getRoute();
+    }
+
+    async function getRoute() {
+        if (waypoints.length < 2) return;
+        const coords = waypoints.map(wp => `${wp.lng},${wp.lat}`).join(';');
+        const res = await fetch(`https://router.project-osrm.org/route/v1/foot/${coords}?overview=full&geometries=geojson`);
+        const data = await res.json();
+        if (data.code === 'Ok') {
+            const latLngs = data.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
+            routeLine.setLatLngs(latLngs);
+            currentDistance = data.routes[0].distance / 1000;
+            calculateStats();
+            getElevation(latLngs);
+        }
+    }
+
+    // --- CALCULS PERFORMANCE ---
+    function calculateStats() {
+        const weight = parseFloat(document.getElementById('user-weight').value) || 90;
+        const speed = parseFloat(document.getElementById('user-speed').value) || 10;
+        
+        // Stats standards
+        const timeMinutes = (currentDistance / speed) * 60;
+        document.getElementById('dist-val').innerText = currentDistance.toFixed(2);
+        document.getElementById('time-val').innerText = formatTime(timeMinutes);
+        document.getElementById('cal-val').innerText = Math.round(weight * currentDistance);
+
+        // Simulation Gain (2.5 sec par km par kg perdu)
+        const kgAPerdre = Math.max(0, weight - 86);
+        const gainSecondes = currentDistance * kgAPerdre * 2.5;
+        const gainMinutes = Math.floor(gainSecondes / 60);
+        const gainRestantSec = Math.round(gainSecondes % 60);
+
+        if(currentDistance > 0) {
+            document.getElementById('gain-box').innerHTML = `
+                A <b>86 kg</b>, tu gagnerais environ <br>
+                <span style="font-size:1.2em; color:var(--green-light)"><b>${gainMinutes} min ${gainRestantSec} sec</b></span><br>
+                sur ce parcours ! 🚀
+            `;
+        }
+    }
+
+    // --- ELEVATION ---
+    async function getElevation(coords) {
+        const sampling = Math.max(1, Math.floor(coords.length / 40));
+        const sampled = coords.filter((_, i) => i % sampling === 0);
+        try {
+            const res = await fetch('https://api.open-elevation.com/api/v1/lookup', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ locations: sampled.map(c => ({ latitude: c[0], longitude: c[1] })) })
+            });
+            const data = await res.json();
+            const elevations = data.results.map(r => r.elevation);
+            
+            let dPlus = 0;
+            for(let i=1; i<elevations.length; i++) if(elevations[i] > elevations[i-1]) dPlus += (elevations[i] - elevations[i-1]);
+            document.getElementById('ele-val').innerText = Math.round(dPlus);
+            
+            document.getElementById('elevation-container').style.display = 'block';
+            if (elevationChart) elevationChart.destroy();
+            elevationChart = new Chart(document.getElementById('elevationChart'), {
+                type: 'line',
+                data: { labels: elevations.map(() => ''), datasets: [{ data: elevations, fill: true, borderColor: '#27ae60', backgroundColor: 'rgba(39, 174, 96, 0.1)', pointRadius: 0 }] },
+                options: { responsive: true, maintainAspectRatio: false, plugins: {legend: {display: false}}, scales: { x: {display: false} } }
+            });
+        } catch (e) { console.error("Elevation error"); }
+    }
+
+    // --- UTILS ---
+    function formatTime(m) {
+        return `${Math.floor(m/60)}h${Math.round(m%60).toString().padStart(2,'0')}`;
+    }
+
+    function locateUser() { map.locate({setView: true, maxZoom: 15}); }
+
+    function exportGPX() {
+        const pts = routeLine.getLatLngs();
+        let xml = `<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>`;
+        pts.forEach(p => xml += `<trkpt lat="${p.lat}" lon="${p.lng}"></trkpt>`);
+        xml += `</trkseg></trk></gpx>`;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([xml], {type: 'application/gpx+xml'}));
+        a.download = 'parcours.gpx'; a.click();
+    }
+
+    document.getElementById('gpx-input').addEventListener('change', function(e) {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            const xml = new DOMParser().parseFromString(e.target.result, "text/xml");
+            const points = Array.from(xml.querySelectorAll('trkpt')).map(pt => [parseFloat(pt.getAttribute('lat')), parseFloat(pt.getAttribute('lon'))]);
+            clearMap(); routeLine.setLatLngs(points); map.fitBounds(routeLine.getBounds());
+            // Calcul distance approximative import
+            let d = 0; for(let i=1; i<points.length; i++) d += map.distance(points[i-1], points[i]);
+            currentDistance = d/1000;
+            calculateStats(); getElevation(points);
+        };
+        reader.readAsText(e.target.files[0]);
+    });
+
+    function clearMap() {
+        markers.forEach(m => map.removeLayer(m));
+        waypoints = []; markers = []; routeLine.setLatLngs([]);
+        if (elevationChart) elevationChart.destroy();
+        document.getElementById('elevation-container').style.display = 'none';
+        currentDistance = 0; calculateStats();
+        document.getElementById('gain-box').innerHTML = "Tracez un parcours pour voir le gain de temps !";
+    }
+</script>
+</body>
+</html>
